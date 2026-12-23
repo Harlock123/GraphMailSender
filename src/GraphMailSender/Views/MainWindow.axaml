@@ -7,6 +7,7 @@
         x:Class="GraphMailSender.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
         Title="Graph Mail Sender"
+        Icon="/Assets/AppIcon.ico"
         Width="640" Height="870"
         MinWidth="520" MinHeight="520">
 

@@ -21,6 +21,7 @@ Authentication is **app-only (client credentials)** — no interactive sign-in, 
 
 ## Contents
 
+- [Download & install](#download--install)
 - [Requirements](#requirements)
 - [Build & run](#build--run)
 - [Server-side setup](#server-side-setup) — the Entra/Exchange work, in order
@@ -29,6 +30,27 @@ Authentication is **app-only (client credentials)** — no interactive sign-in, 
 - [Error reporting](#error-reporting)
 - [Troubleshooting](#troubleshooting)
 - [Project layout](#project-layout)
+
+## Download & install
+
+Each [release](https://github.com/Harlock123/GraphMailSender/releases) has one self-contained download per
+system: a single program with everything inside, no .NET to install. The newest build of `main` is always the
+[`latest`](https://github.com/Harlock123/GraphMailSender/releases/tag/latest) pre-release.
+
+- **Windows** (`win-x64`, `win-arm64`, `win-x86`): unzip and run `GraphMailSender.exe`.
+- **macOS** (`osx-arm64` for Apple silicon, `osx-x64` for Intel): untar and open `GraphMailSender.app`. It isn't
+  signed with an Apple developer ID, so the first time macOS won't open it: choose **Done**, then open
+  **System Settings › Privacy & Security**, scroll down to the note about GraphMailSender and click **Open Anyway**
+  (and again, with your password). After that it opens like any other app. If macOS says instead that the app
+  "is damaged and can't be opened", clear the download mark once in Terminal, in the folder the app is in:
+  ```bash
+  xattr -dr com.apple.quarantine GraphMailSender.app
+  ```
+- **Linux** (`linux-x64`, `linux-arm64`, `linux-arm`): untar and run `./GraphMailSender`. To put it in the app
+  launcher with its icon, run `./GraphMailSender install-desktop` once (`./GraphMailSender uninstall-desktop` takes
+  it out). If you move the program, run `install-desktop` again.
+
+`GraphMailSender --version` prints the version and exits.
 
 ## Requirements
 
@@ -45,6 +67,7 @@ Authentication is **app-only (client credentials)** — no interactive sign-in, 
 
 ```powershell
 dotnet run --project src\GraphMailSender
+dotnet test GraphMailSender.slnx
 ```
 
 ## Server-side setup
@@ -207,7 +230,9 @@ Graph's JSON error envelope to surface the `code`/`message` pair:
 
 ```
 src/GraphMailSender/
-  Program.cs                           Avalonia entry point
+  Program.cs                           Avalonia entry point, --version, install-desktop
+  Assets/AppIcon.svg                   The app icon (make-icons.sh renders .ico, .png, .icns)
+  Desktop/DesktopEntry.cs              The Linux desktop entry install-desktop writes
   App.axaml(.cs)                       Application + Fluent theme
   Views/MainWindow.axaml(.cs)          The single window
   Views/StorageProviderFilePicker.cs   IFilePickerService via Avalonia storage
@@ -221,6 +246,9 @@ src/GraphMailSender/
   Services/IFilePickerService.cs       File-picking seam, keeps Avalonia out of the VM
   Services/MimeTypes.cs                Extension to content-type lookup
   Services/ByteSize.cs                 Human-readable file sizes
+tests/GraphMailSender.Tests/           xUnit tests
+packaging/macos/Info.plist             The macOS app bundle's description
+packaging/release-install.md           The start of each tagged release's notes
 ```
 
 `GraphMailService` uses `Azure.Identity` for the token and plain `HttpClient` + JSON for the

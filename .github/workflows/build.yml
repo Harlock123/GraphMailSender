@@ -1,34 +1,180 @@
+# Every push: build (warnings are errors) and test, then publish Graph Mail Sender as a self-contained single-file
+# program for every platform Avalonia and .NET support. The builds are attached to the workflow run; pushes to main
+# also refresh the "latest" pre-release, and a v* tag (e.g. v0.1.0) makes a proper release.
 name: build
 
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
+# A newer push to the same branch cancels an older run still in progress, so the rolling "latest" release can never
+# be overwritten by an older build that finished later.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
 jobs:
-  build:
-    name: build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  test:
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moves to 26 on 2026-10-19
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.401' # pinned: 10.0.403 won't download (HTTP 409 from Microsoft, 2026-10-25)
+      - name: Build
+        run: dotnet build GraphMailSender.slnx -c Release -warnaserror
+      - name: Test
+        run: dotnet test GraphMailSender.slnx -c Release --no-build
+
+  publish:
+    needs: [test]
+    # The macOS builds are made on a Mac (Apple silicon), so Apple's own codesign can seal the app bundle and the
+    # arm64 one can be started there; the rest on Linux.
+    runs-on: ${{ startsWith(matrix.rid, 'osx-') && 'macos-15' || 'ubuntu-24.04' }}  # pinned: ubuntu-latest moves to 26 on 2026-10-19
     strategy:
       fail-fast: false
       matrix:
-        # The README advertises all three desktop platforms, so build on all three.
-        # Ubuntu is pinned: the ubuntu-latest label migrates to Ubuntu 26 on 2026-10-19,
-        # and with -warnaserror an image-driven SDK bump could redden a build we never touched.
-        os: [ubuntu-24.04, windows-latest, macos-latest]
-
+        rid:
+          - win-x64
+          - win-x86
+          - win-arm64
+          - linux-x64
+          - linux-arm64
+          - linux-arm
+          - osx-x64
+          - osx-arm64
     steps:
       - uses: actions/checkout@v7
-
-      - name: Set up .NET 10
-        uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '10.0.401' # pinned: 10.0.403 won't download (HTTP 409 from Microsoft, 2026-10-25)
+      - name: Publish ${{ matrix.rid }}
+        # One file to download and run: the native libraries (Skia, HarfBuzz) are packed in and unpacked to a
+        # temporary folder on the first start.
+        run: >
+          dotnet publish src/GraphMailSender/GraphMailSender.csproj
+          -c Release -r ${{ matrix.rid }} --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:IncludeAllContentForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none
+          -o publish/${{ matrix.rid }}
+      - name: Check the Linux x64 build starts
+        if: matrix.rid == 'linux-x64'
+        run: |
+          out="$(publish/linux-x64/GraphMailSender --version)"
+          echo "$out"
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/GraphMailSender/GraphMailSender.csproj)"
+          [[ "$out" == "GraphMailSender $version" ]]
+      - name: Package
+        # Windows gets a zip; everything else a tar.gz, which keeps the executable bit. On macOS the program goes in
+        # an app bundle, GraphMailSender.app, with its icon, so Finder and the Dock show it and it opens without a
+        # Terminal window. The SDK signs the program alone; codesign then signs the whole bundle (ad hoc: there's no
+        # developer ID), which seals Info.plist and the icon into the signature.
+        shell: bash
+        run: |
+          mkdir -p artifacts
+          rm -f publish/${{ matrix.rid }}/*.pdb
+          cp LICENSE README.md publish/${{ matrix.rid }}/
+          name="GraphMailSender-${{ matrix.rid }}"
+          version="$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' src/GraphMailSender/GraphMailSender.csproj)"
+          repo="$PWD"
+          cd publish/${{ matrix.rid }}
+          if [[ "${{ matrix.rid }}" == win-* ]]; then
+            zip -9 -r "../../artifacts/$name.zip" .
+          elif [[ "${{ matrix.rid }}" == osx-* ]]; then
+            app=GraphMailSender.app
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            mv GraphMailSender "$app/Contents/MacOS/GraphMailSender"
+            chmod +x "$app/Contents/MacOS/GraphMailSender"
+            cp "$repo/src/GraphMailSender/Assets/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
+            sed "s/__VERSION__/$version/g" "$repo/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+            python3 -c "import plistlib, sys; plistlib.load(open(sys.argv[1], 'rb'))" "$app/Contents/Info.plist"
+            codesign --force --sign - "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            codesign --display --verbose=2 "$app" 2>&1 | grep -E '^(Identifier|Format|Signature|Sealed Resources)'
+            # The arm64 one runs here (the runner is Apple silicon): it must start and print its version.
+            if [[ "${{ matrix.rid }}" == osx-arm64 ]]; then
+              out="$("$app/Contents/MacOS/GraphMailSender" --version)"
+              echo "$out"
+              [[ "$out" == "GraphMailSender $version" ]]
+            fi
+            # COPYFILE_DISABLE: no ._ AppleDouble files for the Mac's extended attributes.
+            COPYFILE_DISABLE=1 tar -czf "../../artifacts/$name.tar.gz" .
+          else
+            chmod +x GraphMailSender
+            tar -czf "../../artifacts/$name.tar.gz" .
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          # Uploaded as-is (no zip around the zip/tar.gz): the artifact is named after the file.
+          path: artifacts/GraphMailSender-${{ matrix.rid }}.*
+          archive: false
+          if-no-files-found: error
 
-      - name: Restore
-        run: dotnet restore GraphMailSender.slnx
-
-      - name: Build
-        run: dotnet build GraphMailSender.slnx --configuration Release --no-restore -warnaserror
+  release:
+    needs: publish
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04  # pinned: ubuntu-latest moves to 26 on 2026-10-19
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: GraphMailSender-*
+          merge-multiple: true
+          # The builds were uploaded as their own .zip/.tar.gz files: keep them that way.
+          skip-decompress: true
+      # A tagged release's notes start with packaging/release-install.md.
+      - uses: actions/checkout@v7
+        with:
+          path: source
+          sparse-checkout: |
+            packaging/release-install.md
+          sparse-checkout-cone-mode: false
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # Retry GitHub API calls a few times: a transient error must not leave a half-done release.
+          retry() { for i in 1 2 3 4; do "$@" && return 0; echo "attempt $i failed: $*" >&2; sleep $((i * 15)); done; return 1; }
+          notes="Built automatically from ${GITHUB_SHA::7} on main. Unzip or untar, then: on Windows run GraphMailSender.exe; on macOS, open GraphMailSender.app; the first time macOS won't open it (it isn't signed with an Apple developer ID), so click Open Anyway in System Settings, Privacy & Security (if it says the app is damaged instead, run xattr -dr com.apple.quarantine GraphMailSender.app in Terminal once, in the folder you unpacked it to); on Linux run ./GraphMailSender, and ./GraphMailSender install-desktop to add it to the app launcher."
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            retry gh release create "$GITHUB_REF_NAME" artifacts/* --title "Graph Mail Sender $GITHUB_REF_NAME" \
+              --notes-file source/packaging/release-install.md --generate-notes  # how to install, then the changelog
+          elif gh release view latest >/dev/null 2>&1; then
+            # A rolling pre-release of the newest main build, updated in place and never deleted: replace the files
+            # first (the old release stays usable if this fails), then move the tag, then the notes.
+            retry gh release upload latest artifacts/* --clobber
+            retry gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true
+            retry gh release edit latest --prerelease --target "$GITHUB_SHA" --title "Latest build (main)" --notes "$notes"
+          else
+            retry gh release create latest artifacts/* --prerelease --target "$GITHUB_SHA" \
+              --title "Latest build (main)" --notes "$notes"
+          fi
+      - name: Refresh the portfolio site
+        # Asks Harlock123.github.io to rebuild now, so the portfolio offers this build straight away instead of at
+        # its daily rebuild. Never fails the release.
+        env:
+          SITE_REFRESH_TOKEN: ${{ secrets.SITE_REFRESH_TOKEN }}
+        run: |
+          if [ -z "$SITE_REFRESH_TOKEN" ]; then
+            echo "::notice::SITE_REFRESH_TOKEN is not set; the site will pick this build up at its daily rebuild."
+            exit 0
+          fi
+          curl -sSf -X POST https://api.github.com/repos/Harlock123/Harlock123.github.io/dispatches \
+            -H "Authorization: Bearer $SITE_REFRESH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -d "{\"event_type\":\"portfolio-refresh\",\"client_payload\":{\"repo\":\"$GITHUB_REPOSITORY\"}}" \
+            || echo "::warning::Could not ask the site to refresh; it will pick this build up at its daily rebuild."

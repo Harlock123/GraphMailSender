@@ -18,7 +18,9 @@ dotnet run --project src/GraphMailSender                # opens the window
 ```
 
 The window's fields can be prefilled from `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET` and
-`GRAPH_SENDER`, which override the saved settings. There are no tests yet.
+`GRAPH_SENDER`, which override the saved settings. `dotnet test GraphMailSender.slnx` runs the tests
+(`tests/GraphMailSender.Tests`, the desktop entry so far). `GraphMailSender --version` prints the version and exits;
+`GraphMailSender install-desktop` (Linux) puts it in the app launcher with its icon.
 
 ## Layout
 
@@ -31,6 +33,9 @@ The window's fields can be prefilled from `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, 
 - `src/GraphMailSender/ViewModels/`: `MainWindowViewModel` holds the input state, validation and the send. The MVVM
   helpers (`ViewModelBase`, `RelayCommand`, `AsyncRelayCommand`) are hand-written, with no MVVM library.
 - `src/GraphMailSender/Views/`: the single `MainWindow` and `StorageProviderFilePicker`.
+- `src/GraphMailSender/Desktop/DesktopEntry.cs`: the Linux desktop entry `install-desktop` writes.
+- `src/GraphMailSender/Assets/`: the app icon and the script that renders it.
+- `packaging/`: the macOS `Info.plist` and the start of each tagged release's notes.
 - `docs/`: the README's screenshots.
 
 ## Rules that keep it working
@@ -46,6 +51,16 @@ The window's fields can be prefilled from `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, 
 - **No warnings.** The project doesn't set `TreatWarningsAsErrors`, but CI builds with `-warnaserror`, so a warning
   fails CI.
 - **Line endings.** The sources are LF; keep them that way.
+- **The icon** is drawn in `src/GraphMailSender/Assets/AppIcon.svg` (and `AppIcon-small.svg`, on a pixel grid for
+  16 to 24 px). `Assets/make-icons.sh` renders them into `AppIcon.ico` (the .exe's `ApplicationIcon`, and every
+  window's `Icon`), `AppIcon.png` (embedded, for `install-desktop`) and `AppIcon.icns`; commit what it writes. A new
+  window needs `Icon="/Assets/AppIcon.ico"`. On macOS the build (`build.yml`, on a `macos-15` runner) puts the
+  program in `GraphMailSender.app` with `AppIcon.icns` and `packaging/macos/Info.plist`, then signs the bundle ad hoc.
+  `DesktopEntry.WindowClass` must stay the assembly's name, which is the window's class on Linux.
+- **One self-extracting file.** Each download is a single self-contained program, published with
+  `PublishSingleFile`, `IncludeNativeLibrariesForSelfExtract` and `IncludeAllContentForSelfExtract` (keep the
+  second even though the SDK warns about it).
+- **The version** is `<Version>` in the csproj, in one place. Bump it, then tag `vX.Y.Z` on a commit whose CI passed.
 
 ## Making a change
 
@@ -54,5 +69,9 @@ The window's fields can be prefilled from `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, 
 
 ## CI and releases
 
-`.github/workflows/build.yml` restores and builds in Release with `-warnaserror` on Ubuntu 24.04, Windows and
-macOS. It runs on pushes and pull requests to `main`, and by hand. It publishes nothing and makes no releases.
+`.github/workflows/build.yml` builds in Release with `-warnaserror` and runs the tests on Ubuntu 24.04, then
+publishes a single-file program for `win-x64`, `win-x86`, `win-arm64`, `linux-x64`, `linux-arm64`, `linux-arm`
+(on Ubuntu) and `osx-x64`, `osx-arm64` (on `macos-15`, as a signed `.app`). The Linux x64 and macOS arm64 builds
+are started with `--version` to check they run. A push to `main` refreshes the rolling `latest` pre-release; a `v*`
+tag makes a release whose notes start with `packaging/release-install.md` (keep it in step with the README's
+download section).
